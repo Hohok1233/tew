@@ -1,13 +1,11 @@
 package main
 
 import (
-    "bufio"
     "encoding/json"
     "encoding/xml"
     "flag"
     "fmt"
     "io/ioutil"
-    "log"
     "os"
     "strings"
 
@@ -52,105 +50,40 @@ func main() {
     }
 
     if output != "" {
-        file, err := os.OpenFile(output, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-        if err != nil {
-            log.Fatalf("failed creating file: %s", err)
-        }
-
-        datawriter := bufio.NewWriter(file)
-        for _, data := range results {
-            datawriter.WriteString(data + "\n")
-        }
-
-        datawriter.Flush()
-        file.Close()
+        writeLines(output, results)
     }
-}
-
-func unique(slice []string) []string {
-    uniqMap := make(map[string]struct{})
-    for _, v := range slice {
-        uniqMap[v] = struct{}{}
-    }
-
-    uniqSlice := make([]string, 0, len(uniqMap))
-    for v := range uniqMap {
-        uniqSlice = append(uniqSlice, v)
-    }
-    return uniqSlice
 }
 
 func parseIpport(input string, dnsx string, vhost bool, urls bool) []string {
-    var index map[string][]string
     var output []string
 
-    if input != "-" {
-        if _, err := os.Stat(input); err != nil {
-            fmt.Printf("File does not exist\n")
-            os.Exit(1)
-        }
-    }
+    requireInputFile(input)
+    index := dnsxIndex(dnsx)
 
-    if dnsx != "" {
-        if _, err := os.Stat(dnsx); err != nil {
-            fmt.Printf("dnsx file does not exist\n")
-        } else {
-            index = parseDnsx(dnsx)
-        }
-    }
-
-    file, err := os.Open(input)
-    if err != nil {
-        log.Fatal(err)
-    }
-    defer file.Close()
-
-    scanner := bufio.NewScanner(file)
-    for scanner.Scan() {
-        s := strings.Split(scanner.Text(), ":")
+    scanFileLines(input, func(line string) {
+        s := strings.Split(line, ":")
         ip, port := s[0], s[1]
-        service := ""
 
-        if strings.Contains(port, "80") {
-            service = "http"
-        } else if strings.Contains(port, "443") {
-            service = "https"
-        }
-
-        resp := processData(ip, port, service, vhost, urls, index)
+        resp := processData(ip, port, httpServiceForPort(port), vhost, urls, index)
         output = append(output, resp...)
-    }
-
-    if err := scanner.Err(); err != nil {
-        log.Fatal(err)
-    }
+    })
 
     return unique(output)
 }
 
 func (p parse) parseNmap(input string, dnsx string, vhost bool, urls bool) []string {
-    var index map[string][]string
     var output []string
 
-    if input != "-" {
-        if _, err := os.Stat(input); err != nil {
-            fmt.Printf("File does not exist\n")
-            os.Exit(1)
-        }
+    requireInputFile(input)
 
+    if input != "-" {
         p.Run, _ = nmapxml.Readfile(input)
     } else {
         bytes, _ := ioutil.ReadAll(os.Stdin)
         xml.Unmarshal(bytes, &p.Run)
     }
 
-    if dnsx != "" {
-        if _, err := os.Stat(dnsx); err != nil {
-            fmt.Printf("dnsx file does not exist\n")
-        } else {
-            index = parseDnsx(dnsx)
-        }
-    }
+    index := dnsxIndex(dnsx)
 
     for _, host := range p.Host {
         ipAddr := host.Address.Addr
@@ -170,26 +103,18 @@ func (p parse) parseNmap(input string, dnsx string, vhost bool, urls bool) []str
 }
 
 func processData(ipAddr string, port string, service string, vhost bool, urls bool, index map[string][]string) []string {
-    var output []string
+    hosts := []string{ipAddr}
     if vhost {
-        indexed := index[ipAddr]
-        for _, dom := range indexed {
-            line := ""
-            if urls {
-                line = generateURL(dom, port, service)
-            } else {
-                line = dom + ":" + port
-            }
-            output = append(output, line)
-        }
-    } else {
-        line := ""
+        hosts = index[ipAddr]
+    }
+
+    var output []string
+    for _, host := range hosts {
         if urls {
-            line = generateURL(ipAddr, port, service)
+            output = append(output, generateURL(host, port, service))
         } else {
-            line = ipAddr + ":" + port
+            output = append(output, host+":"+port)
         }
-        output = append(output, line)
     }
     return output
 }
@@ -199,11 +124,8 @@ func generateURL(host string, port string, service string) string {
     if (port == "80" && service == "http") || (port == "443" && service == "https") {
         url = service + "://" + host
     } else if strings.Contains(service, "http") {
-        if strings.Contains(port, "80") {
-            service = "http"
-        } else if strings.Contains(port, "443") {
-            service = "https"
-        } else {
+        service = httpServiceForPort(port)
+        if service == "" {
             service = "http"
         }
         url = service + "://" + host + ":" + port
@@ -213,26 +135,20 @@ func generateURL(host string, port string, service string) string {
 
 func parseDnsx(filename string) map[string][]string {
     var data = map[string][]string{}
-    file, err := os.Open(filename)
-    if err != nil {
-        log.Fatal(err)
-    }
-    defer file.Close()
 
-    scanner := bufio.NewScanner(file)
-    for scanner.Scan() {
+    scanFileLines(filename, func(line string) {
         var result map[string]interface{}
-        json.Unmarshal([]byte(scanner.Text()), &result)
+        json.Unmarshal([]byte(line), &result)
 
         host, ok := result["host"].(string)
         if !ok {
-            continue
+            return
         }
 
         if val, ok := result["a"]; ok {
             aRecords, ok := val.([]interface{})
             if !ok {
-                continue
+                return
             }
 
             for _, record := range aRecords {
@@ -242,11 +158,7 @@ func parseDnsx(filename string) map[string][]string {
                 }
             }
         }
-    }
-
-    if err := scanner.Err(); err != nil {
-        log.Fatal(err)
-    }
+    })
 
     return data
 }
