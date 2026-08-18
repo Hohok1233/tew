@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"log"
 	"os"
 	"strings"
@@ -133,6 +132,10 @@ func parseIpport(input string, dnsx string, vhost bool, urls bool) []string {
 	scanner := bufio.NewScanner(inputFile)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+
 		separator := strings.LastIndex(line, ":")
 		if separator <= 0 || separator == len(line)-1 {
 			fmt.Fprintln(os.Stderr, "warning: skipping invalid ip:port line")
@@ -181,7 +184,7 @@ func (p parse) parseNmap(input string, dnsx string, vhost bool, urls bool) []str
 			log.Fatalf("failed reading nmap XML: %s", err)
 		}
 	} else {
-		bytes, err := ioutil.ReadAll(os.Stdin)
+		bytes, err := io.ReadAll(os.Stdin)
 		if err != nil {
 			log.Fatalf("failed reading nmap XML from stdin: %s", err)
 		}
